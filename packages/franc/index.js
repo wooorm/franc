@@ -18,6 +18,8 @@ import {expressions} from './expressions.js'
 /* Load `data` (trigram information per language,
  * per script). */
 import {data} from './data.js'
+/* Alphabet veto that separates trigram-confusable Cyrillic languages. */
+import {vetoCyrillicByAlphabet} from './cyrillic.js'
 
 /* Maximum sample length. */
 const MAX_LENGTH = 2048
@@ -124,10 +126,19 @@ export function francAll(value, options = {}) {
 
   /* Get all distances for a given script, and
    * normalize the distance values. */
-  return normalize(
+  const distances = normalize(
     value,
     getDistances(asTuples(value), numericData[script[0]], only, ignore)
   )
+
+  /* Refine the trigram ranking by alphabet where letters disambiguate languages
+   * a shared script confuses. Gated per script so others pay nothing; add a
+   * branch as more shared scripts get an alphabet veto. */
+  if (script[0] === 'Cyrillic') {
+    return vetoCyrillicByAlphabet(value, distances)
+  }
+
+  return distances
 }
 
 /**
