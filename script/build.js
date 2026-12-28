@@ -8,6 +8,7 @@
  * @property {string} name
  * @property {string} code
  * @property {string|undefined} udhr
+ * @property {string|undefined} [alphabet]
  * @property {string} script
  * @property {number|undefined} speakers
  */
@@ -26,7 +27,6 @@ import {toString} from 'hast-util-to-string'
 import parseAuthor from 'parse-author'
 import alphaSort from 'alpha-sort'
 import {min} from 'trigrams'
-// @ts-expect-error: untyped.
 import unicode from '@unicode/unicode-15.0.0'
 import {customFixtures} from './custom-fixtures.js'
 
@@ -162,6 +162,8 @@ while (++index < files.length) {
   const perScript = {}
   /** @type {Record<string, Record<string, string>>} */
   const data = {}
+  /** @type {Record<string, Record<string, string>>} */
+  const alphabets = {}
   let list = topLanguages
 
   if (!threshold) {
@@ -227,6 +229,11 @@ while (++index < files.length) {
 
         if (info.udhr && info.udhr in trigrams) {
           support.push(info)
+          if (info.alphabet !== undefined) {
+            if (!alphabets[script]) alphabets[script] = {}
+            alphabets[script][info.code] = info.alphabet
+          }
+
           scriptObject[info.code] = trigrams[info.udhr]
             .concat()
             .reverse()
@@ -268,6 +275,9 @@ while (++index < files.length) {
     [
       '/** @type {Record<string, Record<string, string>>} */',
       'export const data = ' + JSON.stringify(data, null, 2),
+      '',
+      '/** @type {Record<string, Record<string, string>>} */',
+      'export const alphabets = ' + JSON.stringify(alphabets, null, 2),
       ''
     ].join('\n')
   )
@@ -585,6 +595,31 @@ function sort(a, b) {
   )
 }
 
+/**
+ * Use the full articles. Even a common letter can be absent from a
+ * language's top 300 trigrams. The preambles stay out of training.
+ *
+ * @param {string} text
+ * @param {string} script
+ * @returns {string}
+ */
+function createAlphabet(text, script) {
+  const pattern =
+    script === 'Latin' ? /\p{Script=Latin}+/gu : /\p{Script=Cyrillic}+/gu
+  const words = text.normalize().toLowerCase().match(pattern) || []
+  const letters = new Set(words.join(''))
+  for (const word of words) {
+    letters.add([...word].slice(0, 2).join(''))
+  }
+
+  // Basic Latin is common to many languages. Keep the model small and
+  // give no bonus for a model simply having seen more ASCII characters.
+  return [...letters]
+    .filter((letter) => /[^a-z]/.test(letter))
+    .sort()
+    .join('|')
+}
+
 // eslint-disable-next-line complexity
 async function createTopLanguages() {
   /** @type {Array<Info>} */
@@ -688,6 +723,10 @@ async function createTopLanguages() {
         name: info.name,
         code,
         udhr: udhrKey,
+        alphabet:
+          scripts[0] === 'Latin' || scripts[0] === 'Cyrillic'
+            ? createAlphabet(content, scripts[0])
+            : undefined,
         script: scripts[0],
         speakers: code in speakers ? speakers[code] : undefined
       })
