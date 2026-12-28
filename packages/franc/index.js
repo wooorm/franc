@@ -17,7 +17,7 @@ import {asTuples} from 'trigram-utils'
 import {expressions} from './expressions.js'
 /* Load `data` (trigram information per language,
  * per script). */
-import {data} from './data.js'
+import {alphabets, data} from './data.js'
 
 /* Maximum sample length. */
 const MAX_LENGTH = 2048
@@ -29,6 +29,9 @@ const MIN_LENGTH = 10
  * not exist in a trigram dictionary. */
 const MAX_DIFFERENCE = 300
 
+/* At this sample length, complete letter coverage can halve the distance. */
+const LETTER_WEIGHT = 32
+
 const own = {}.hasOwnProperty
 
 /* Construct trigram dictionaries. */
@@ -39,6 +42,9 @@ let script
 /** @type {Record<string, Record<string, Record<string, number>>>} */
 const numericData = {}
 
+/** @type {Record<string, Record<string, Set<string>>>} */
+const letterData = {}
+
 for (script in data) {
   if (own.call(data, script)) {
     const languages = data[script]
@@ -46,6 +52,7 @@ for (script in data) {
     let name
 
     numericData[script] = {}
+    letterData[script] = {}
 
     for (name in languages) {
       if (own.call(languages, name)) {
@@ -59,6 +66,9 @@ for (script in data) {
         }
 
         numericData[script][name] = trigrams
+        if (alphabets[script]) {
+          letterData[script][name] = new Set(alphabets[script][name].split('|'))
+        }
       }
     }
   }
@@ -124,10 +134,7 @@ export function francAll(value, options = {}) {
 
   /* Get all distances for a given script, and
    * normalize the distance values. */
-  return normalize(
-    value,
-    getDistances(asTuples(value), numericData[script[0]], only, ignore)
-  )
+  return normalize(value, getDistances(value, script[0], only, ignore))
 }
 
 /**
@@ -202,13 +209,42 @@ function getOccurrence(value, expression) {
 }
 
 /**
- * Get the distance between an array of trigram—count
- * tuples, and multiple trigram dictionaries.
+ * Collect distinct letters and two-letter word starts in the dominant
+ * script. A quoted letter from another script contributes no evidence.
+ * Basic Latin letters count towards the sample size but add no bonus.
  *
- * @param {Array<TrigramTuple>} trigrams
- *   An array containing trigram—count tuples.
- * @param {Record<string, Record<string, number>>} languages
- *   Multiple trigrams to test against.
+ * @param {string} value
+ * @param {string} script
+ */
+function getLetters(value, script) {
+  if (!alphabets[script] || !/\P{ASCII}/u.test(value)) return
+
+  const pattern =
+    script === 'Latin' ? /\p{Script=Latin}+/gu : /\p{Script=Cyrillic}+/gu
+  /** @type {Set<string>} */
+  const letters = new Set()
+  for (const [word] of value.normalize().toLowerCase().matchAll(pattern)) {
+    for (const letter of word) letters.add(letter)
+    const start = [...word].slice(0, 2).join('')
+    if (/[^a-z]/.test(start)) letters.add(start)
+  }
+
+  const hints = [...letters].filter((letter) => /[^a-z]/.test(letter))
+  if (hints.length === 0) return
+
+  return {
+    hints,
+    weight: LETTER_WEIGHT / (LETTER_WEIGHT + value.length) / letters.size
+  }
+}
+
+/**
+ * Get distances for the languages of the selected script.
+ *
+ * @param {string} value
+ *   The sample.
+ * @param {string} script
+ *   Script to test against.
  * @param {Array<string>} only
  *   Allowed languages; if non-empty, only included languages are kept.
  * @param {Array<string>} ignore
@@ -216,8 +252,10 @@ function getOccurrence(value, expression) {
  * @return {Array<TrigramTuple>} An array
  *   containing language—distance tuples.
  */
-function getDistances(trigrams, languages, only, ignore) {
-  languages = filterLanguages(languages, only, ignore)
+function getDistances(value, script, only, ignore) {
+  const languages = filterLanguages(numericData[script], only, ignore)
+  const trigrams = asTuples(value)
+  const letters = getLetters(value, script)
 
   /** @type {Array<TrigramTuple>} */
   const distances = []
@@ -227,7 +265,21 @@ function getDistances(trigrams, languages, only, ignore) {
   if (languages) {
     for (language in languages) {
       if (own.call(languages, language)) {
-        distances.push([language, getDistance(trigrams, languages[language])])
+        let distance = getDistance(trigrams, languages[language])
+
+        // A missing letter in a small corpus cannot rule out a language.
+        // Discount the distance for matches, less so as trigrams accumulate.
+        if (letters) {
+          let hits = 0
+          const alphabet = letterData[script][language]
+          for (const letter of letters.hints) {
+            if (alphabet.has(letter)) hits++
+          }
+
+          distance *= 1 - hits * letters.weight
+        }
+
+        distances.push([language, distance])
       }
     }
   }

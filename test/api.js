@@ -216,6 +216,36 @@ test('francAll()', () => {
   )
 })
 
+test('letter evidence in short samples (#83)', () => {
+  const russian = 'Что это за язык?'
+  const german = 'Was wäre, wenn ich heute mal mit ja antworten würde?'
+  const options = {
+    only: ['deu', 'eng', 'fra', 'ita', 'jav', 'spa', 'nld', 'pol', 'por']
+  }
+
+  assert.equal(franc(russian), 'rus')
+  assert.equal(franc(russian.toUpperCase()), 'rus')
+  assert.equal(franc('Чекаю цієї хвилини.'), 'ukr')
+  assert.equal(franc(german, options), 'deu')
+  assert.equal(franc(german.normalize('NFD'), options), 'deu')
+
+  const ranked = francAll(russian)
+  assert.deepEqual(ranked[0], ['rus', 1])
+  assert.ok(ranked.some(([code]) => code === 'bul'))
+  let previous = 1
+  for (const [, score] of ranked) {
+    assert.ok(score >= 0 && score <= previous)
+    previous = score
+  }
+
+  assert.equal(franc(russian, {only: ['bul']}), 'bul')
+  assert.equal(franc(russian, {ignore: ['rus']}), ranked[1][0])
+  assert.equal(franc(russian, {only: ['eng']}), 'und')
+
+  const quote = 'The letter ы does not occur in the Bulgarian alphabet.'
+  assert.equal(franc(quote, {only: ['eng', 'rus', 'bul', 'deu']}), 'eng')
+})
+
 test('algorithm', () => {
   const keys = Object.keys(fixtures)
 
